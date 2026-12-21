@@ -102,6 +102,7 @@ void AmbienceProcessor::computeDemoGains()
 
 void AmbienceProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    for (auto* v : { &vuOutL, &vuOutR, &vuInL, &vuInR }) v->prepare (sampleRate);
     sr = sampleRate;
     for (int t = 0; t < 3; ++t) { jpk::rev::Params p; p.type = (jpk::rev::Type) t; cores[(size_t) t] = std::make_unique<jpk::rev::Core> (sr); cores[(size_t) t]->setParams (p, true); }
     activeType = -1;
@@ -187,17 +188,24 @@ void AmbienceProcessor::pushLevels (int n)
 {
     auto* il = inBuf.getReadPointer (0); auto* ir = inBuf.getReadPointer (1);
     auto* ol = outBuf.getReadPointer (0); auto* orr = outBuf.getReadPointer (1);
-    const double kSlow = 1.0 - std::exp (-1.0 / (0.300 * sr)), kVu = 1.0 - std::exp (-1.0 / (0.065 * sr));
+    const double kSlow = 1.0 - std::exp (-1.0 / (0.300 * sr));
     for (int i = 0; i < n; ++i)
     {
         const double pi = 0.5 * ((double) il[i] * il[i] + (double) ir[i] * ir[i]), po = 0.5 * ((double) ol[i] * ol[i] + (double) orr[i] * orr[i]);
-        msIn += (pi - msIn) * kSlow; msOut += (po - msOut) * kSlow; msVu += (po - msVu) * kVu; msVuIn += (pi - msVuIn) * kVu;
+        msIn += (pi - msIn) * kSlow; msOut += (po - msOut) * kSlow;
+        vuInL.process (il[i]); vuInR.process (ir[i]); vuOutL.process (ol[i]); vuOutR.process (orr[i]);
         wetMeter.push (il[i], ol[i]); wetMeter.push (ir[i], orr[i]);
         monoIn[(size_t) i] = 0.5f * (il[i] + ir[i]); monoOut[(size_t) i] = 0.5f * (ol[i] + orr[i]);
     }
     anIn.push (monoIn.data(), n); anOut.push (monoOut.data(), n);
     auto toDb = [] (double ms) { return ms > 1.0e-9 ? (float) (10.0 * std::log10 (ms)) : -90.0f; };
-    inRms.store (toDb (msIn)); outRms.store (toDb (msOut)); vuLevel.store (toDb (msVu)); vuInLevel.store (toDb (msVuIn));
+    inRms.store (toDb (msIn)); outRms.store (toDb (msOut)); 
+    auto vuDbOf = [] (const meter::VU& l, const meter::VU& r)
+    {
+        const double a = std::sqrt (0.5 * (l.value() * l.value() + r.value() * r.value()));
+        return a > 3.2e-5 ? (float) (20.0 * std::log10 (a)) : -90.0f;
+    };
+    vuLevel.store (vuDbOf (vuOutL, vuOutR)); vuInLevel.store (vuDbOf (vuInL, vuInR));
 }
 
 // The reverb's own impulse response for the current shape (Type, Decay, Pre-delay, cuts; not Mix): decay time, band balance, curve, spectrum.
